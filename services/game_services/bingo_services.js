@@ -70,7 +70,20 @@ const getDebuggerBoard = (req, res) => {
         : room.players[1];
     if (!opponent) return sendError(res, 404, 'No other player has joined this room yet.');
     if (!opponent.board) return sendError(res, 404, 'The other player has not sent a board snapshot yet.');
-    return res.json({ status: 'success', player: opponent.userName, board: opponent.board });
+
+    // The family client sends a heartbeat snapshot every 3 seconds.
+    // Allow a wider 12-second window for mobile background throttling.
+    const lastSeenMs = Number(opponent.board.updatedAt) || 0;
+    const lastSeenSeconds = lastSeenMs ? Math.max(0, (Date.now() - lastSeenMs) / 1000) : null;
+    const feedStatus = lastSeenMs && (Date.now() - lastSeenMs) <= 12000 ? 'live' : 'paused';
+
+    return res.json({
+        status: 'success',
+        player: opponent.userName,
+        board: opponent.board,
+        feedStatus,
+        lastSeenSeconds
+    });
 };
 
 const startGame = (req, res) => {

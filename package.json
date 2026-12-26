@@ -1,0 +1,32 @@
+{
+  "name": "sarba-nas-backend-hosting",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "_moduleAliases": {
+    "@root": "."
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "nodemon server.js",
+    "start": "node server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AmitChinara/sarba-nas-backend-hosting.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/AmitChinara/sarba-nas-backend-hosting/issues"
+  },
+  "homepage": "https://github.com/AmitChinara/sarba-nas-backend-hosting#readme",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "module-alias": "^2.3.5",
+    "nodemon": "^3.1.14"
+  }
+}

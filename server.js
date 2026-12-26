@@ -6,12 +6,13 @@ const router = require('./router');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// GitHub Pages frontend + local development origins (PC and phone on the same LAN).
+// GitHub Pages + local development + this PC's Tailscale frontend origin.
 const allowedOrigins = new Set([
     'https://amitchinara.github.io',
     'http://localhost:5500',
     'http://127.0.0.1:5500',
-    'http://192.168.1.55:5500'
+    'http://192.168.1.55:5500',
+    'http://100.71.28.86:5500'
 ]);
 
 app.use((req, res, next) => {

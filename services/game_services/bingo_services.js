@@ -46,7 +46,15 @@ const syncBoard = (req, res) => {
     if (!board || !Array.isArray(board.numbers) || board.numbers.length !== 25 || !Array.isArray(board.crossed) || typeof board.gameStarted !== 'boolean') return sendError(res, 400, 'Invalid board snapshot.');
     if (!board.numbers.every(value => value === null || (Number.isInteger(value) && value >= 1 && value <= 25))) return sendError(res, 400, 'Invalid board numbers.');
     if (!board.crossed.every(index => Number.isInteger(index) && index >= 0 && index < 25)) return sendError(res, 400, 'Invalid crossed cells.');
-    player.board = { numbers: [...board.numbers], crossed: [...board.crossed], gameStarted: board.gameStarted, currentNumber: Number.isInteger(board.currentNumber) ? board.currentNumber : null, updatedAt: Date.now() };
+    player.board = {
+        numbers: [...board.numbers],
+        crossed: [...board.crossed],
+        gameStarted: board.gameStarted,
+        currentNumber: Number.isInteger(board.currentNumber) ? board.currentNumber : null,
+        statusText: typeof board.statusText === 'string' ? board.statusText.slice(0, 160) : '',
+        messageText: typeof board.messageText === 'string' ? board.messageText.slice(0, 80) : '',
+        updatedAt: Date.now()
+    };
     player.connectedAt = Date.now();
     return res.json({ status: 'success', syncedAt: player.board.updatedAt });
 };

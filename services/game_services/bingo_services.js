@@ -56,7 +56,10 @@ const getDebuggerBoard = (req, res) => {
     if (userName !== DEBUGGER_NAME || !process.env.BINGO_DEBUGGER_SECRET || debuggerSecret !== process.env.BINGO_DEBUGGER_SECRET) return sendError(res, 403, 'Debugger authorization failed.');
     const room = findRoom(roomCode);
     if (!room) return sendError(res, 404, 'Room not found.');
-    const opponent = room.players.find(player => player.userName.toLowerCase() !== DEBUGGER_NAME.toLowerCase());
+    const debuggerPlayer = room.players.find(player => player.userName.toLowerCase() === DEBUGGER_NAME.toLowerCase());
+    const opponent = debuggerPlayer
+        ? room.players.find(player => player !== debuggerPlayer)
+        : room.players[1];
     if (!opponent) return sendError(res, 404, 'No other player has joined this room yet.');
     if (!opponent.board) return sendError(res, 404, 'The other player has not sent a board snapshot yet.');
     return res.json({ status: 'success', player: opponent.userName, board: opponent.board });

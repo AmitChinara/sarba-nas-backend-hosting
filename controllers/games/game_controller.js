@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 
-const bingoController = require('@root/controllers/bingo_controllers');
+const bingoController = require('@root/controllers/games/bingo_controllers');
 
 router.use('/bingo', bingoController);
 

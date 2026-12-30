@@ -1,9 +1,13 @@
-const getStatus = () => ({
-    status: 'not_initialized',
-    capability: 'remote_controller_input',
-    note: 'Guest input transport and host-side virtual controller injection are not implemented yet.'
+// Controller input is intended to travel peer-to-peer over the WebRTC data channel.
+// The backend will authenticate the participants and coordinate signalling; it should
+// not sit in the real-time gamepad input path.
+const getTransportInfo = () => ({
+    transport: 'webrtc-data-channel',
+    direction: 'guest-to-host',
+    serverRelayed: false,
+    hostInjection: 'host-agent'
 });
 
 module.exports = {
-    getStatus
+    getTransportInfo
 };

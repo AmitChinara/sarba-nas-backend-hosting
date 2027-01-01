@@ -2,6 +2,8 @@ const express = require('express');
 require('module-alias/register');
 require('dotenv').config();
 const router = require('./router');
+const inputService = require('@root/services/media_services/input_services');
+const logger = require('@root/utils/logger');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -39,11 +41,30 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '1mb' }));
+
+// Request/response logging for debugging (skips noisy polling endpoints).
+app.use((req, res, next) => {
+    if (req.path === '/generic/health') return next();
+    const startedAt = Date.now();
+    logger.info('request received', { method: req.method, path: req.path, body: req.body });
+    res.on('finish', () => {
+        logger.info('request completed', {
+            method: req.method,
+            path: req.path,
+            status: res.statusCode,
+            durationMs: Date.now() - startedAt
+        });
+    });
+    next();
+});
+
 app.use('/', router);
 
 const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Backend running on port ${PORT}`);
 });
+
+inputService.attachSignalingServer(server);
 
 const shutdown = signal => {
     console.log(`${signal} received. Shutting down gracefully...`);

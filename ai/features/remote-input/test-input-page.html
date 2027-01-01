@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Remote Input Test Page</title>
+<style>
+  body { font-family: monospace; background: #111; color: #eee; padding: 20px; }
+  .panel { border: 1px solid #444; padding: 12px; margin: 10px 0; }
+  input, button, select { margin: 4px; padding: 6px; }
+  #log { white-space: pre-wrap; font-size: 12px; max-height: 300px; overflow-y: auto; }
+  #input-display { font-size: 16px; color: #0f0; min-height: 80px; white-space: pre-wrap; }
+  #local-input { font-size: 14px; color: #0af; white-space: pre-wrap; }
+  .connected { color: #0f0; } .disconnected { color: #f00; }
+</style>
+</head>
+<body>
+<h1>Remote Input Test Page</h1>
+<p>Gamepad + keyboard + mouse capture, sent peer-to-peer. Both host and guest send and receive.</p>
+
+<div class="panel">
+  <h3>Room</h3>
+  <label>Display name: <input id="displayName" placeholder="e.g. Alice" value="Player"></label>
+  <label>Password: <input id="password" type="password" placeholder="room password"></label>
+  <button id="createRoomBtn">Create room (host)</button>
+  <button id="joinRoomBtn">Join room (guest)</button>
+  <label>Room code: <input id="roomCode" placeholder="e.g. K7M2X9"></label>
+  <div id="roomResult"></div>
+</div>
+
+<div class="panel">
+  <h3>Available rooms</h3>
+  <button id="listRoomsBtn">Show available rooms</button>
+  <div id="roomsList"></div>
+</div>
+
+<div class="panel">
+  <label>Token: <input id="token" placeholder="participant token" style="width:300px"></label>
+  <label>Role:
+    <select id="role">
+      <option value="guest">Guest</option>
+      <option value="host">Host</option>
+    </select>
+  </label>
+  <button id="connectBtn">Connect</button>
+  <button id="disconnectBtn">Disconnect</button>
+  <span id="status">disconnected</span>
+</div>
+
+<div class="panel">
+  <h3>Local input (what you send)</h3>
+  <div id="local-input">no input yet</div>
+</div>
+
+<div class="panel">
+  <h3>Received input (what the peer sent)</h3>
+  <div id="input-display">—</div>
+</div>
+
+<div class="panel">
+  <h3>Log</h3>
+  <div id="log"></div>
+</div>
+
+<script>
+const logEl = document.getElementById('log');
+const statusEl = document.getElementById('status');
+const localEl = document.getElementById('local-input');
+const displayEl = document.getElementById('input-display');
+
+let ws = null, pc = null, dc = null;
+
+// ---------- Auto-reconnect ----------
+// Once connected, the page reconnects automatically after any disconnect
+// until the user presses Disconnect. If the connection stays down for
+// more than 30 minutes, auto-reconnect gives up.
+const RECONNECT_TIMEOUT_MS = 30 * 60 * 1000;
+const RECONNECT_DELAY_MS = 5000;
+let autoReconnect = false;
+let reconnectTimer = null;
+let disconnectStartedAt = null;
+
+function scheduleReconnect() {
+  if (!autoReconnect) return;
+  if (disconnectStartedAt === null) disconnectStartedAt = Date.now();
+  if (Date.now() - disconnectStartedAt > RECONNECT_TIMEOUT_MS) {
+    autoReconnect = false;
+    log('Disconnected for over 30 minutes — auto-reconnect stopped');
+    setStatus('disconnected (auto-reconnect gave up)', 'disconnected');
+    return;
+  }
+  if (reconnectTimer !== null) return;
+  log(`Reconnecting in ${RECONNECT_DELAY_MS / 1000}s...`);
+  setStatus('reconnecting...', 'disconnected');
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    // Re-establish signaling AND restart WebRTC from scratch. The old
+    // peer connection is dead (its ICE state is stale), so a fresh one is
+    // needed for the data channel to reopen.
+    teardownPeer();
+    connect();
+  }, RECONNECT_DELAY_MS);
+}
+
+function teardownPeer() {
+  if (dc) { try { dc.close(); } catch (e) {} }
+  if (pc) { try { pc.close(); } catch (e) {} }
+  dc = pc = null;
+}
+
+function cancelReconnect() {
+  autoReconnect = false;
+  disconnectStartedAt = null;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function log(msg) {
+  logEl.textContent += msg + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setStatus(text, cls) {
+  statusEl.textContent = text;
+  statusEl.className = cls || '';
+}
+
+// ---------- Input capture ----------
+const inputState = {
+  keyboard: [],
+  mouse: { x: 0, y: 0, buttons: [], wheel: 0 },
+  gamepad: null
+};
+
+const pressedKeys = new Set();
+document.addEventListener('keydown', (e) => {
+  pressedKeys.add(e.code);
+  inputState.keyboard = [...pressedKeys];
+});
+document.addEventListener('keyup', (e) => {
+  pressedKeys.delete(e.code);
+  inputState.keyboard = [...pressedKeys];
+});
+
+document.addEventListener('mousemove', (e) => {
+  inputState.mouse.x = e.clientX / window.innerWidth;
+  inputState.mouse.y = e.clientY / window.innerHeight;
+});
+document.addEventListener('mousedown', (e) => {
+  inputState.mouse.buttons.push(e.button);
+});
+document.addEventListener('mouseup', (e) => {
+  inputState.mouse.buttons = inputState.mouse.buttons.filter(b => b !== e.button);
+});
+document.addEventListener('wheel', (e) => {
+  inputState.mouse.wheel += e.deltaY;
+});
+
+function pollGamepad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const pad = [...pads].find(p => p);
+  inputState.gamepad = pad ? {
+    id: pad.id,
+    buttons: pad.buttons.map(b => b.pressed),
+    axes: pad.axes.map(a => a)
+  } : null;
+  requestAnimationFrame(pollGamepad);
+}
+requestAnimationFrame(pollGamepad);
+
+// ---------- Formatting ----------
+function formatState(s) {
+  const parts = [];
+  if (s.keyboard && s.keyboard.length) parts.push('Keys: ' + s.keyboard.join(' '));
+  if (s.mouse) {
+    const m = s.mouse;
+    const btns = m.buttons && m.buttons.length ? ' buttons:' + m.buttons.join(',') : '';
+    const wheel = m.wheel ? ' wheel:' + m.wheel.toFixed(0) : '';
+    parts.push(`Mouse: (${m.x.toFixed(2)}, ${m.y.toFixed(2)})${btns}${wheel}`);
+  }
+  if (s.gamepad) {
+    const active = s.gamepad.buttons.filter(b => b).length;
+    const axes = s.gamepad.axes.filter(a => Math.abs(a) > 0.1).map(a => a.toFixed(2));
+    parts.push(`Gamepad: ${active} buttons${axes.length ? ' axes:' + axes.join(',') : ''}`);
+  }
+  return parts.length ? parts.join('\n') : 'idle';
+}
+
+function formatLocal() {
+  const parts = [];
+  if (inputState.keyboard.length) parts.push('Keys: ' + inputState.keyboard.join(' '));
+  const m = inputState.mouse;
+  parts.push(`Mouse: (${m.x.toFixed(2)}, ${m.y.toFixed(2)})`);
+  parts.push('Gamepad: ' + (inputState.gamepad ? 'connected' : 'none'));
+  return parts.join('\n');
+}
+
+// ---------- Send loop ----------
+let lastSent = '';
+function sendLoop() {
+  if (dc && dc.readyState === 'open') {
+    const payload = JSON.stringify(inputState);
+    if (payload !== lastSent) {
+      dc.send(payload);
+      lastSent = payload;
+      localEl.textContent = formatLocal();
+    }
+  }
+  requestAnimationFrame(sendLoop);
+}
+requestAnimationFrame(sendLoop);
+
+// ---------- Room create/join ----------
+const roomResultEl = document.getElementById('roomResult');
+
+async function createRoom() {
+  const displayName = document.getElementById('displayName').value.trim() || 'Player';
+  const password = document.getElementById('password').value.trim();
+  if (!password) { roomResultEl.textContent = 'Password required to create a room'; return; }
+  try {
+    const res = await fetch(`${location.origin}/media/stream/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName, password })
+    });
+    const data = await res.json();
+    if (data.status !== 'success') throw new Error(data.message || 'Failed');
+    document.getElementById('roomCode').value = data.roomCode;
+    document.getElementById('token').value = data.participantToken;
+    document.getElementById('role').value = 'host';
+    roomResultEl.textContent = `Room created: ${data.roomCode} (host token filled in)`;
+    log(`Room created: ${data.roomCode}`);
+  } catch (err) {
+    roomResultEl.textContent = 'Create room failed: ' + err.message;
+    log('Create room failed: ' + err.message);
+  }
+}
+
+async function joinRoom(roomCodeOverride) {
+  const roomCode = (roomCodeOverride || document.getElementById('roomCode').value).trim().toUpperCase();
+  const displayName = document.getElementById('displayName').value.trim() || 'Player';
+  const password = document.getElementById('password').value.trim();
+  if (!roomCode) { roomResultEl.textContent = 'Enter a room code first'; return; }
+  if (!password) { roomResultEl.textContent = 'Password required to join a room'; return; }
+  try {
+    const res = await fetch(`${location.origin}/media/stream/rooms/${roomCode}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName, password })
+    });
+    const data = await res.json();
+    if (data.status !== 'success') throw new Error(data.message || 'Failed');
+    document.getElementById('token').value = data.participantToken;
+    document.getElementById('role').value = 'guest';
+    roomResultEl.textContent = `Joined room ${roomCode} (guest token filled in)`;
+    log(`Joined room ${roomCode}`);
+  } catch (err) {
+    roomResultEl.textContent = 'Join room failed: ' + err.message;
+    log('Join room failed: ' + err.message);
+  }
+}
+
+document.getElementById('createRoomBtn').onclick = createRoom;
+document.getElementById('joinRoomBtn').onclick = () => joinRoom();
+
+// ---------- Available rooms ----------
+async function listRooms() {
+  const listEl = document.getElementById('roomsList');
+  try {
+    const res = await fetch(`${location.origin}/media/stream/rooms`);
+    const data = await res.json();
+    if (data.status !== 'success') throw new Error(data.message || 'Failed');
+    const rooms = data.rooms || [];
+    if (!rooms.length) {
+      listEl.textContent = 'No rooms available.';
+      return;
+    }
+    listEl.textContent = '';
+    for (const room of rooms) {
+      const row = document.createElement('div');
+      row.textContent = `${room.roomCode} — host: ${room.host} (${room.status}${room.hasPassword ? ', password required' : ''}) `;
+      const btn = document.createElement('button');
+      btn.textContent = 'Join';
+      btn.onclick = () => {
+        document.getElementById('roomCode').value = room.roomCode;
+        joinRoom(room.roomCode);
+      };
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+    log(`Listed ${rooms.length} room(s)`);
+  } catch (err) {
+    listEl.textContent = 'Failed to list rooms: ' + err.message;
+    log('List rooms failed: ' + err.message);
+  }
+}
+
+document.getElementById('listRoomsBtn').onclick = listRooms;
+
+// ---------- Connection ----------
+function connect() {
+  const roomCode = document.getElementById('roomCode').value.trim().toUpperCase();
+  const token = document.getElementById('token').value.trim();
+  const role = document.getElementById('role').value;
+  if (!roomCode || !token) { log('Enter room code and token'); return; }
+
+  ws = new WebSocket(`ws://${location.host}/media/input/signaling?roomCode=${roomCode}&token=${token}`);
+
+  ws.onopen = () => {
+    // First successful connection enables auto-reconnect for the session.
+    autoReconnect = true;
+    disconnectStartedAt = null;
+    setStatus('signaling connected', 'connected');
+    log('WebSocket connected');
+    // Fresh peer connection on every (re)connect — the old one is stale.
+    teardownPeer();
+    pc = new RTCPeerConnection({ iceServers: [] }); // LAN only
+    if (role === 'guest') {
+      // Guest is the offerer: create the data channel, then send the offer
+      // so the host can answer and the P2P input channel opens.
+      dc = pc.createDataChannel('input');
+      setupChannel(dc);
+      pc.createOffer().then(offer => {
+        pc.setLocalDescription(offer);
+        ws.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+        log('Offer sent to host');
+      }).catch(err => log('Offer failed: ' + err.message));
+    } else {
+      // Host is the answerer: waits for the guest's offer (handled in onmessage).
+      pc.ondatachannel = (e) => setupChannel(e.channel);
+    }
+    pc.onicecandidate = (e) => {
+      if (e.candidate) ws.send(JSON.stringify({ type: 'ice-candidate', candidate: e.candidate }));
+    };
+    pc.onconnectionstatechange = () => {
+      log('Peer connection state: ' + pc.connectionState);
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        setStatus('P2P ' + pc.connectionState, 'disconnected');
+      }
+    };
+  };
+
+  // ICE candidates that arrive before the remote description is set are
+  // queued and applied afterwards — dropping them breaks ICE connectivity.
+  let pendingCandidates = [];
+  let remoteDescriptionSet = false;
+
+  async function applyRemoteDescription(desc) {
+    await pc.setRemoteDescription(new RTCSessionDescription(desc));
+    remoteDescriptionSet = true;
+    const queued = pendingCandidates;
+    pendingCandidates = [];
+    for (const c of queued) {
+      await pc.addIceCandidate(new RTCIceCandidate(c));
+    }
+  }
+
+  ws.onmessage = async (e) => {
+    const msg = JSON.parse(e.data);
+    log('WS: ' + JSON.stringify(msg));
+    try {
+      if (msg.type === 'offer') {
+        await applyRemoteDescription(msg);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }));
+      } else if (msg.type === 'answer') {
+        await applyRemoteDescription(msg);
+      } else if (msg.type === 'ice-candidate') {
+        if (remoteDescriptionSet) {
+          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        } else {
+          pendingCandidates.push(msg.candidate);
+        }
+      } else if (msg.type === 'peer-left') {
+        setStatus('peer left', 'disconnected');
+      }
+    } catch (err) {
+      log('Signaling error: ' + err.message);
+    }
+  };
+
+  ws.onclose = () => {
+    setStatus('disconnected', 'disconnected');
+    log('WebSocket closed');
+    scheduleReconnect();
+  };
+  ws.onerror = () => { setStatus('error', 'disconnected'); log('WS error'); };
+}
+
+document.getElementById('connectBtn').onclick = connect;
+
+function setupChannel(channel) {
+  dc = channel;
+  dc.onopen = () => { log('Data channel open'); setStatus('P2P connected', 'connected'); };
+  dc.onmessage = (ev) => {
+    const state = JSON.parse(ev.data);
+    displayEl.textContent = formatState(state);
+  };
+}
+
+document.getElementById('disconnectBtn').onclick = () => {
+  cancelReconnect();
+  if (dc) dc.close();
+  if (pc) pc.close();
+  if (ws) ws.close();
+  dc = pc = ws = null;
+  setStatus('disconnected', 'disconnected');
+};
+</script>
+</body>
+</html>
